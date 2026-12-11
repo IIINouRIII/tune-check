@@ -161,7 +161,7 @@
     cEl.className = 'cents ' + centsClass(cents);
     $('hz').textContent = fmtHz(r.hz) + ' Hz';
     document.title = name + ' ' + (cents >= 0 ? '+' : '') + cents.toFixed(0) + ' cents — Tune Check';
-    drawGauge(cents, true, false);
+    drawGauge(cents, true, !running);   // a file jumps, a live note glides
   }
 
   function loop() {
