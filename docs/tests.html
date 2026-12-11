@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Tune Check — core tests</title>
+<meta name="robots" content="noindex" />
+<style>
+  body { margin: 0; padding: 28px; background: #08110f; color: #e6f0ed; font: 15px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  h1 { font: 600 20px/1.3 Inter, system-ui, sans-serif; margin: 0 0 4px; }
+  p { color: #93a8a2; margin: 0 0 18px; font-family: Inter, system-ui, sans-serif; }
+  ol { padding-left: 22px; }
+  li { margin: 4px 0; }
+  .pass { color: #3fd6a8; }
+  .fail { color: #ff7b72; }
+  #summary { font-weight: 700; margin-top: 16px; }
+  #summary.fail { color: #ff7b72; }
+  #summary.pass { color: #3fd6a8; }
+</style>
+</head>
+<body>
+<h1>Tune Check core — browser tests</h1>
+<p>The same C++ core the app uses, loaded from tune.wasm, plus the three shipped WAV samples.</p>
+<ol id="out"></ol>
+<div id="summary">running…</div>
+
+<script src="wasm.js"></script>
+<script>
+(function () {
+  'use strict';
+  const out = document.getElementById('out');
+  const summaryEl = document.getElementById('summary');
+  let passed = 0, failed = 0;
+
+  function check(ok, text) {
+    const li = document.createElement('li');
+    li.className = ok ? 'pass' : 'fail';
+    li.textContent = (ok ? 'PASS ' : 'FAIL ') + text;
+    out.appendChild(li);
+    if (ok) passed++; else failed++;
+  }
+
+  function near(a, b, tol) { return Math.abs(a - b) < tol; }
+
+  const actx = new (window.AudioContext || window.webkitAudioContext)();
+
+  function decode(url) {
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error('cannot fetch ' + url);
+      return r.arrayBuffer();
+    }).then(function (b) { return actx.decodeAudioData(b); });
+  }
+
+  TuneCheckCore.load('tune.wasm').then(function (core) {
+    const FRAMES = 4096;
+    const RATE = 48000;
+    const block = core.block(FRAMES);
+    const frame = block.view;
+
+    function tone(hz) { core.tone(block, hz, RATE); }
+    function pitchOf(audio) {
+      const ch = audio.getChannelData(0);
+      const at = Math.max(0, Math.floor(ch.length / 2) - FRAMES / 2);
+      const win = new Float32Array(FRAMES);
+      win.set(ch.subarray(at, at + Math.min(FRAMES, ch.length - at)));
+      return core.analyze(block, win, audio.sampleRate);
+    }
+
+    tone(440);
+    let r = core.analyze(block, frame, RATE);
+    check(near(r.hz, 440, 0.3), 'a 440 Hz tone is detected, got ' + r.hz.toFixed(2) + ' Hz');
+    check(r.confidence > 0.9, 'a pure tone has high confidence');
+    check(r.note === 69, 'A4 is MIDI note 69');
+    check(near(r.cents, 0, 0.2), 'A4 is zero cents');
+    check(near(r.level, 0.35355, 0.001), 'the level is the RMS of the block');
+
+    tone(82.41);
+    r = core.analyze(block, frame, RATE);
+    check(near(r.hz, 82.41, 0.15), 'the low E string is detected');
+    check(r.note === 40, 'the low E string is MIDI note 40');
+
+    // A tone with harmonics.
+    for (let i = 0; i < FRAMES; i++) {
+      const t = i / RATE;
+      frame[i] = 0.4 * Math.sin(2 * Math.PI * 220 * t) +
+                 0.2 * Math.sin(2 * Math.PI * 440 * t) +
+                 0.1 * Math.sin(2 * Math.PI * 660 * t);
+    }
+    r = core.analyze(block, frame, RATE);
+    check(near(r.hz, 220, 0.3), 'harmonics do not move the octave, got ' + r.hz.toFixed(2));
+
+    frame.fill(0);
+    r = core.analyze(block, frame, RATE);
+    check(r.hz === 0, 'silence has no pitch');
+
+    check(near(core.cents(443), 11.76, 0.1), '443 Hz is 11.8 cents sharp');
+    check(near(core.freq(69), 440, 0.01), 'note 69 is 440 Hz');
+    check(near(core.freq(40), 82.41, 0.01), 'note 40 is 82.41 Hz');
+    check(near(core.centsBetween(880, 440), 1200, 0.01), 'an octave is 1200 cents');
+
+    core.setA4(442);
+    check(near(core.cents(442), 0, 0.05), 'A4 = 442 moves the zero point');
+    core.setA4(440);
+
+    check(core.selftest() === 10, 'the core self test passes 10 of 10');
+    check(core.ex.tc_alloc(-1) === 0, 'a negative allocation is rejected');
+    check(core.ex.tc_detect(block.ptr, 128, RATE) === 0, 'a block that is too short has no pitch');
+
+    return fetch('tune.wasm').then(function (r) { return r.arrayBuffer(); }).then(function (b) {
+      check(b.byteLength < 20000, 'the wasm is ' + (b.byteLength / 1024).toFixed(1) + ' KB');
+      return decode('samples/a4-440.wav');
+    }).then(function (audio) {
+      const s = pitchOf(audio);
+      check(s.note === 69 && near(s.cents, 0, 1), 'the A4 sample reads A4, ' + s.cents.toFixed(1) + ' cents');
+      return decode('samples/e2-guitar.wav');
+    }).then(function (audio) {
+      const s = pitchOf(audio);
+      check(s.note === 40 && near(s.cents, 0, 2), 'the guitar sample reads E2, ' + s.cents.toFixed(1) + ' cents');
+      return decode('samples/a4-detuned.wav');
+    }).then(function (audio) {
+      const s = pitchOf(audio);
+      check(s.note === 69 && near(s.cents, 11.8, 1), 'the detuned sample reads +11.8 cents, got ' + s.cents.toFixed(1));
+    });
+  }).then(function () {
+    summaryEl.textContent = passed + ' passed, ' + failed + ' failed';
+    summaryEl.className = failed ? 'fail' : 'pass';
+    document.title = (failed ? 'FAILED' : 'ALL PASS') + ' — Tune Check tests';
+  }).catch(function (err) {
+    check(false, 'the core loads: ' + err.message);
+    summaryEl.textContent = passed + ' passed, ' + failed + ' failed';
+    summaryEl.className = 'fail';
+    document.title = 'FAILED — Tune Check tests';
+  });
+})();
+</script>
+</body>
+</html>
