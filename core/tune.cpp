@@ -287,12 +287,17 @@ void tc_reset() {
 }
 
 // Returns the address of a zeroed block inside the arena, or 0. The page keeps
-// one block and reuses it for every audio frame.
+// one block and reuses it for every audio frame. Only the wasm build shares its
+// memory with a host, so a native build reports the offset in the arena instead.
 i32 tc_alloc(i32 bytes) {
   if (bytes <= 0) return 0;
   void* p = alloc((u32)bytes);
   if (!p) return 0;
-  return (i32)(unsigned long long)(p);
+#if defined(__wasm__)
+  return (i32)(unsigned long)(p);
+#else
+  return (i32)((u8*)p - gArena) + 1;
+#endif
 }
 
 }
